@@ -207,7 +207,7 @@ export default {
     };
 
     const url = new URL(request.url);
-    if (url.pathname !== "/") return json({ error: "Dieser Pfad existiert nicht." }, 404);
+    if (url.pathname !== "/" && url.pathname !== "/api") return json({ error: "Dieser Pfad existiert nicht." }, 404);
     if (request.method !== "GET") {
       return json({ error: "Diese Methode ist nicht verfügbar." }, 405, { Allow: "GET" });
     }

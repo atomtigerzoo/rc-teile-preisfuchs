@@ -10,7 +10,7 @@
     <h1>Modellbau-Preisvergleich</h1>
     <form id="comparison">
       <p><label>Cloudflare-Worker-URL
-        <input id="worker" type="url" required placeholder="https://dein-worker.workers.dev/">
+        <input id="worker" type="url" placeholder="Leer lassen für diese Website">
       </label></p>
       <p><label for="articles">Artikelnummern (maximal 10)</label><br>
         <textarea id="articles" rows="5" cols="28" required placeholder="54476&#10;51007"></textarea>
@@ -180,7 +180,7 @@
         return;
       }
 
-      const workerUrl = worker.value.trim();
+      const workerUrl = worker.value.trim() || new URL("/api", window.location.href).href;
       if (!URL.canParse(workerUrl) || new URL(workerUrl).protocol !== "https:") {
         status.textContent = "Bitte eine Worker-URL mit HTTPS verwenden.";
         return;
