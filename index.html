@@ -8,9 +8,14 @@
 <body>
   <main>
     <h1>Modellbau-Preisvergleich</h1>
+    <p>Die Versandkosten gelten für Lieferungen innerhalb Deutschlands.
+      Für andere Länder gelten die Versandkosten des jeweiligen Shops.</p>
     <form id="comparison">
       <p><label for="articles">Artikelnummern (maximal 10)</label><br>
         <textarea id="articles" rows="5" cols="28" required placeholder="54476&#10;51007"></textarea>
+      </p>
+      <p><label for="seidel-shipping">Seidel: Versand und Zahlung</label>
+        <select id="seidel-shipping"></select>
       </p>
       <button id="compare" type="submit">Vergleichen</button>
     </form>
@@ -21,7 +26,20 @@
 
   <script>
     const shops = { seidel: "Seidel", bochum: "Bochum", berlinski: "Berlinski", tamico: "Tamico" };
+    const shippingRates = {
+      bochum: { fee: 695, freeFrom: 20000 },
+      berlinski: { fee: 599, freeFrom: 15000 },
+      tamico: { fee: 499, freeFrom: 15000 },
+    };
+    const seidelRates = {
+      bankStandard: { label: "Standard mit Banküberweisung", fee: 399, freeFrom: 19900 },
+      paypalStandard: { label: "Standard mit PayPal", fee: 599, maxTotal: 100000 },
+      bankPackage: { label: "Paket mit Banküberweisung", fee: 799 },
+      paypalPackage: { label: "Paket mit PayPal", fee: 799, maxTotal: 100000 },
+    };
+
     const form = document.querySelector("#comparison");
+    const seidelShipping = document.querySelector("#seidel-shipping");
     const articleField = document.querySelector("#articles");
     const button = document.querySelector("#compare");
     const status = document.querySelector("#status");
@@ -66,49 +84,73 @@
       })[row.status] ?? "Status unbekannt";
     }
 
-    function shippingCents(value) {
-      const text = value.trim();
-      if (!/^\d{1,5}(?:[.,]\d{1,2})?$/.test(text)) return null;
-      const [whole, fraction = ""] = text.replace(",", ".").split(".");
-      return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+    for (const [key, rate] of Object.entries(seidelRates)) {
+      append(seidelShipping, "option", rate.label).value = key;
     }
+    seidelShipping.addEventListener("change", updateTotals);
 
     function updateTotals() {
       const comparable = [];
 
-      for (const view of views) {
-        const priced = view.rows.filter(row => row.status === "found" &&
+      for (const { shop, name, rows, coverage, summary } of views) {
+        const foundCount = rows.filter(row => row.status === "found" || row.links?.product).length;
+        const priced = rows.filter(row => row.status === "found" &&
           Number.isSafeInteger(row.priceCents) && row.priceCents >= 0 &&
-          (row.availability === null || row.availability === "InStock" ||
-            row.availability === "LimitedAvailability"));
+          [null, "InStock", "LimitedAvailability"].includes(row.availability)
+        );
+        const confirmed = new Set(priced.filter(row => row.availability === "InStock")
+          .map(row => row.article));
+        const open = rows.filter(row => !confirmed.has(row.article)).map(row => row.article);
+        const complete = open.length === 0;
+        coverage.textContent = complete
+          ? "Vollständig. Alle " + rows.length + " Artikel mit Preis und bestätigtem Bestand."
+          : "Unvollständig. " + foundCount + " von " + rows.length +
+            " Artikeln eindeutig gefunden, " + confirmed.size +
+            " mit Preis und bestätigtem Bestand. Offen: " + open.join(", ") + ".";
+
+        const rate = shop === "seidel" ? (seidelRates[seidelShipping.value] ?? seidelRates.bankStandard) : shippingRates[shop];
+        if (!priced.length) {
+          const threshold = rate.freeFrom === undefined
+            ? "" : " Versandfrei ab " + money(rate.freeFrom) + " Warenwert.";
+          summary.textContent = "Warenwert und Endsumme offen. Versandtarif: " +
+            money(rate.fee) + "." + threshold;
+          continue;
+        }
+
         const subtotal = priced.reduce((sum, row) => sum + row.priceCents, 0);
-        const complete = priced.length > 0 && priced.length === view.rows.length &&
-          priced.every(row => row.availability === "InStock");
+        const shipping = subtotal >= (rate.freeFrom ?? Infinity) ? 0 : rate.fee;
+        const total = subtotal + shipping;
+        const amountLabel = complete ? "Warenwert" : "Teilsumme ohne Versand";
 
-        const shipping = shippingCents(view.shipping.value);
-        const incomplete = complete ? "" : " (Teilbetrag oder Bestand offen)";
-        const total = shipping === null ? null : subtotal + shipping;
-        view.summary.textContent = priced.length
-          ? "Warenwert: " + money(subtotal) + incomplete + ". " +
-            (total === null ? "Versandkosten eingeben." : "Mit Versand: " + money(total) + incomplete + ".")
-          : "Für die Summe fehlen Preise lieferbarer Artikel.";
+        if (total > (rate.maxTotal ?? Infinity)) {
+          summary.textContent = amountLabel + ": " + money(subtotal) +
+            ". PayPal ist auf " + money(rate.maxTotal) +
+            " begrenzt. Wähle Banküberweisung.";
+          continue;
+        }
 
-        if (complete && total !== null) comparable.push({ name: view.name, total });
+        summary.textContent = amountLabel + ": " + money(subtotal) +
+          ". Versand: " + money(shipping) + ". " +
+          (complete ? "Gesamt mit Versand" : "Teilsumme mit vorläufigem Versand") +
+          ": " + money(total) + ".";
+
+        if (complete) comparable.push({ name, total });
       }
 
       comparable.sort((a, b) => a.total - b.total);
       const best = comparable[0];
       recommendation.textContent = best
-        ? "Günstigste vollständige Angebote mit bekannten Versandkosten: " +
+        ? "Günstigster vollständiger Warenkorb: " +
           comparable.filter(shop => shop.total === best.total).map(shop => shop.name).join(", ") +
-          " (" + money(best.total) + ")."
-        : "";
+          " (" + money(best.total) + " inkl. Versand)."
+        : "Ein vollständiger Warenkorb konnte nicht bestätigt werden.";
     }
 
-    function showShop(shop, rows, previousShipping) {
+    function showShop(shop, rows) {
       const name = shops[shop];
       const section = append(results, "section");
       append(section, "h2", name);
+      const coverage = append(append(section, "p"), "strong");
 
       const table = append(section, "table");
       table.setAttribute("aria-label", "Ergebnisse für " + name);
@@ -132,16 +174,8 @@
         }
       }
 
-      if (shop === "tamico") return;
-
-      const label = append(append(section, "p"), "label", "Versandkosten in Euro ");
-      const shipping = append(label, "input");
-      shipping.inputMode = "decimal";
-      shipping.placeholder = "z. B. 4,99";
-      shipping.value = previousShipping.get(name) ?? "";
       const summary = append(section, "p");
-      views.push({ name, rows, shipping, summary });
-      shipping.addEventListener("input", updateTotals);
+      views.push({ shop, name, rows, coverage, summary });
     }
 
     async function getShop(shop, articles) {
@@ -179,7 +213,6 @@
 
       const articles = [...new Set(input.map(value => value.toUpperCase()))];
       const shopIds = Object.keys(shops);
-      const previousShipping = new Map(views.map(view => [view.name, view.shipping.value]));
       views.length = 0;
       results.replaceChildren();
       recommendation.textContent = "";
@@ -193,13 +226,14 @@
         responses.forEach((response, i) => {
           const shop = shopIds[i];
           if (response.status === "fulfilled") {
-            showShop(shop, response.value, previousShipping);
+            showShop(shop, response.value);
           } else {
             const section = append(results, "section");
             append(section, "h2", shops[shop]);
             const message = response.reason?.name === "TypeError"
               ? "Die API ist gerade nicht erreichbar."
               : response.reason?.message ?? "Shopabfrage fehlgeschlagen.";
+            append(append(section, "p"), "strong", "Unvollständig. Keine Ergebnisse abrufbar.");
             append(section, "p", message);
           }
         });
