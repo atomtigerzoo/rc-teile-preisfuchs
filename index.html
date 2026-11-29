@@ -9,9 +9,6 @@
   <main>
     <h1>Modellbau-Preisvergleich</h1>
     <form id="comparison">
-      <p><label>Cloudflare-Worker-URL
-        <input id="worker" type="url" placeholder="Leer lassen für diese Website">
-      </label></p>
       <p><label for="articles">Artikelnummern (maximal 10)</label><br>
         <textarea id="articles" rows="5" cols="28" required placeholder="54476&#10;51007"></textarea>
       </p>
@@ -25,7 +22,6 @@
   <script>
     const shops = { seidel: "Seidel", bochum: "Bochum", berlinski: "Berlinski", tamico: "Tamico" };
     const form = document.querySelector("#comparison");
-    const worker = document.querySelector("#worker");
     const articleField = document.querySelector("#articles");
     const button = document.querySelector("#compare");
     const status = document.querySelector("#status");
@@ -148,8 +144,8 @@
       shipping.addEventListener("input", updateTotals);
     }
 
-    async function getShop(workerUrl, shop, articles) {
-      const url = new URL(workerUrl);
+    async function getShop(shop, articles) {
+      const url = new URL("/api", window.location.origin);
       url.searchParams.set("shop", shop);
       url.searchParams.set("articles", articles.join(","));
 
@@ -157,16 +153,16 @@
       const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
       const data = await response.json().catch(() => {
         throw new Error(response.ok
-          ? "Die Worker-URL liefert kein JSON."
-          : "Der Worker meldet HTTP " + response.status + ".");
+          ? "Die API liefert kein JSON."
+          : "Die API meldet HTTP " + response.status + ".");
       });
       if (!response.ok) throw new Error(data?.error ?? "HTTP " + response.status);
       if (!Array.isArray(data?.results) || data.results.length !== articles.length) {
-        throw new Error("Unerwartete Worker-Antwort.");
+        throw new Error("Unerwartete API-Antwort.");
       }
       const rowsByArticle = new Map(data.results.map(row => [row?.article, row]));
       if (!articles.every(article => rowsByArticle.has(article))) {
-        throw new Error("Die Worker-Antwort passt nicht zur Artikelliste.");
+        throw new Error("Die API-Antwort passt nicht zur Artikelliste.");
       }
       return articles.map(article => rowsByArticle.get(article));
     }
@@ -181,12 +177,6 @@
         return;
       }
 
-      const workerUrl = worker.value.trim() || new URL("/api", window.location.href).href;
-      if (!URL.canParse(workerUrl) || new URL(workerUrl).protocol !== "https:") {
-        status.textContent = "Bitte eine Worker-URL mit HTTPS verwenden.";
-        return;
-      }
-
       const articles = [...new Set(input.map(value => value.toUpperCase()))];
       const shopIds = Object.keys(shops);
       const previousShipping = new Map(views.map(view => [view.name, view.shipping.value]));
@@ -195,11 +185,10 @@
       recommendation.textContent = "";
       status.textContent = "Shops werden abgefragt …";
       button.disabled = true;
-      worker.disabled = true;
       articleField.disabled = true;
 
       try {
-        const responses = await Promise.allSettled(shopIds.map(shop => getShop(workerUrl, shop, articles)));
+        const responses = await Promise.allSettled(shopIds.map(shop => getShop(shop, articles)));
 
         responses.forEach((response, i) => {
           const shop = shopIds[i];
@@ -209,7 +198,7 @@
             const section = append(results, "section");
             append(section, "h2", shops[shop]);
             const message = response.reason?.name === "TypeError"
-              ? "Worker nicht erreichbar. URL und CORS-Freigabe prüfen."
+              ? "Die API ist gerade nicht erreichbar."
               : response.reason?.message ?? "Shopabfrage fehlgeschlagen.";
             append(section, "p", message);
           }
@@ -219,7 +208,6 @@
         status.textContent = "Vergleich abgeschlossen.";
       } finally {
         button.disabled = false;
-        worker.disabled = false;
         articleField.disabled = false;
       }
     });

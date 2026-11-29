@@ -193,21 +193,15 @@ async function checkArticle(shop, article) {
 }
 
 export default {
-  async fetch(request, env) {
-    const origin = request.headers.get("Origin");
-    const allowedOrigin = env.SITE_ORIGIN?.trim();
+  async fetch(request) {
     const json = (data, status = 200, extraHeaders = {}) => {
       const headers = new Headers(extraHeaders);
-      headers.set("Vary", "Origin");
       headers.set("Cache-Control", "no-store");
-      if (origin && origin === allowedOrigin) {
-        headers.set("Access-Control-Allow-Origin", origin);
-      }
       return Response.json(data, { status, headers });
     };
 
     const url = new URL(request.url);
-    if (url.pathname !== "/" && url.pathname !== "/api") return json({ error: "Dieser Pfad existiert nicht." }, 404);
+    if (url.pathname !== "/api") return json({ error: "Dieser Pfad existiert nicht." }, 404);
     if (request.method !== "GET") {
       return json({ error: "Diese Methode ist nicht verfügbar." }, 405, { Allow: "GET" });
     }
