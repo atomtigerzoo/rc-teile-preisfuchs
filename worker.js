@@ -224,8 +224,9 @@ export default {
 
     const unique = [...new Set(articles.map(article => article.toUpperCase()))];
     const results = [];
-    for (let i = 0; i < unique.length; i += 3) {
-      results.push(...await Promise.all(unique.slice(i, i + 3).map(article => checkArticle(shop, article))));
+    const parallelism = shop === "seidel" ? 1 : 3;
+    for (let i = 0; i < unique.length; i += parallelism) {
+      results.push(...await Promise.all(unique.slice(i, i + parallelism).map(article => checkArticle(shop, article))));
     }
     return json({ shop: shops[shop][0], currency: "EUR", results });
   },
