@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modellbau-Preisvergleich</title>
+</head>
+<body>
+  <main>
+    <h1>Modellbau-Preisvergleich</h1>
+    <form id="comparison">
+      <p><label>Cloudflare-Worker-URL
+        <input id="worker" type="url" required placeholder="https://dein-worker.workers.dev/">
+      </label></p>
+      <p><label for="articles">Artikelnummern (maximal 10)</label><br>
+        <textarea id="articles" rows="5" cols="28" required placeholder="54476&#10;51007"></textarea>
+      </p>
+      <button id="compare" type="submit">Vergleichen</button>
+    </form>
+    <p id="status" role="status"></p>
+    <p id="recommendation" aria-live="polite"></p>
+    <div id="results"></div>
+  </main>
+
+  <script>
+    const shops = { seidel: "Seidel", bochum: "Bochum", berlinski: "Berlinski", tamico: "Tamico" };
+    const form = document.querySelector("#comparison");
+    const worker = document.querySelector("#worker");
+    const articleField = document.querySelector("#articles");
+    const button = document.querySelector("#compare");
+    const status = document.querySelector("#status");
+    const recommendation = document.querySelector("#recommendation");
+    const results = document.querySelector("#results");
+    const euro = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+    const views = [];
+    const money = cents => euro.format(cents / 100);
+
+    function append(parent, tag, value = "") {
+      const element = document.createElement(tag);
+      element.textContent = value;
+      parent.append(element);
+      return element;
+    }
+
+    function link(parent, href, label) {
+      if (typeof href !== "string" || !URL.canParse(href)) return;
+      if (new URL(href).protocol !== "https:") return;
+      const anchor = append(parent, "a", label);
+      anchor.href = href;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      parent.append(" ");
+    }
+
+    function articleStatus(row) {
+      if (row.status === "found") {
+        return ({
+          InStock: "Auf Lager", LimitedAvailability: "Begrenzt verfügbar",
+          OutOfStock: "Nicht auf Lager", SoldOut: "Ausverkauft",
+          Discontinued: "Nicht mehr lieferbar", PreOrder: "Vorbestellbar",
+          BackOrder: "Nachbestellung", PreSale: "Vorverkauf", InStoreOnly: "Nur im Laden",
+        })[row.availability] ?? "Lieferstatus prüfen";
+      }
+
+      return ({
+        manual_only: "Manuell prüfen", no_exact_match: "Kein eindeutiger Treffer",
+        ambiguous: "Mehrere Treffer", search_http_error: "Suche fehlgeschlagen",
+        product_http_error: "Produktseite nicht abrufbar", request_failed: "Abruf fehlgeschlagen",
+        error_page: "Shop meldet einen Fehler",
+      })[row.status] ?? "Status unbekannt";
+    }
+
+    function shippingCents(value) {
+      const text = value.trim();
+      if (!/^\d{1,5}(?:[.,]\d{1,2})?$/.test(text)) return null;
+      const [whole, fraction = ""] = text.replace(",", ".").split(".");
+      return Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+    }
+
+    function updateTotals() {
+      const comparable = [];
+
+      for (const view of views) {
+        const priced = view.rows.filter(row => row.status === "found" &&
+          Number.isSafeInteger(row.priceCents) && row.priceCents >= 0 &&
+          (row.availability === null || row.availability === "InStock" ||
+            row.availability === "LimitedAvailability"));
+        const subtotal = priced.reduce((sum, row) => sum + row.priceCents, 0);
+        const complete = priced.length > 0 && priced.length === view.rows.length &&
+          priced.every(row => row.availability === "InStock");
+
+        const shipping = shippingCents(view.shipping.value);
+        const incomplete = complete ? "" : " (Teilbetrag oder Bestand offen)";
+        const total = shipping === null ? null : subtotal + shipping;
+        view.summary.textContent = priced.length
+          ? "Warenwert: " + money(subtotal) + incomplete + ". " +
+            (total === null ? "Versandkosten eingeben." : "Mit Versand: " + money(total) + incomplete + ".")
+          : "Für die Summe fehlen Preise lieferbarer Artikel.";
+
+        if (complete && total !== null) comparable.push({ name: view.name, total });
+      }
+
+      comparable.sort((a, b) => a.total - b.total);
+      const best = comparable[0];
+      recommendation.textContent = best
+        ? "Günstigste vollständige Angebote mit bekannten Versandkosten: " +
+          comparable.filter(shop => shop.total === best.total).map(shop => shop.name).join(", ") +
+          " (" + money(best.total) + ")."
+        : "";
+    }
+
+    function showShop(shop, rows, previousShipping) {
+      const name = shops[shop];
+      const section = append(results, "section");
+      append(section, "h2", name);
+
+      const table = append(section, "table");
+      table.setAttribute("aria-label", "Ergebnisse für " + name);
+      const header = append(append(table, "thead"), "tr");
+
+      for (const label of ["Artikelnummer", "Preis", "Lieferstatus / Treffer", "Shoplinks"]) {
+        append(header, "th", label).scope = "col";
+      }
+
+      const body = append(table, "tbody");
+      for (const row of rows) {
+        const tr = append(body, "tr");
+        append(tr, "td", row.article);
+        append(tr, "td", Number.isSafeInteger(row.priceCents) ? money(row.priceCents) : "—");
+        append(tr, "td", articleStatus(row));
+        const links = append(tr, "td");
+        link(links, row.links?.product, "Produkt");
+        link(links, row.links?.search, "Suche");
+        if (Array.isArray(row.candidates)) {
+          row.candidates.forEach((href, i) => link(links, href, "Treffer " + (i + 1)));
+        }
+      }
+
+      if (shop === "tamico") return;
+
+      const label = append(append(section, "p"), "label", "Versandkosten in Euro ");
+      const shipping = append(label, "input");
+      shipping.inputMode = "decimal";
+      shipping.placeholder = "z. B. 4,99";
+      shipping.value = previousShipping.get(name) ?? "";
+      const summary = append(section, "p");
+      views.push({ name, rows, shipping, summary });
+      shipping.addEventListener("input", updateTotals);
+    }
+
+    async function getShop(workerUrl, shop, articles) {
+      const url = new URL(workerUrl);
+      url.searchParams.set("shop", shop);
+      url.searchParams.set("articles", articles.join(","));
+
+      const response = await fetch(url, { signal: AbortSignal.timeout(75000) });
+      const data = await response.json().catch(() => {
+        throw new Error(response.ok
+          ? "Die Worker-URL liefert kein JSON."
+          : "Der Worker meldet HTTP " + response.status + ".");
+      });
+      if (!response.ok) throw new Error(data?.error ?? "HTTP " + response.status);
+      if (!Array.isArray(data?.results) || data.results.length !== articles.length) {
+        throw new Error("Unerwartete Worker-Antwort.");
+      }
+      const rowsByArticle = new Map(data.results.map(row => [row?.article, row]));
+      if (!articles.every(article => rowsByArticle.has(article))) {
+        throw new Error("Die Worker-Antwort passt nicht zur Artikelliste.");
+      }
+      return articles.map(article => rowsByArticle.get(article));
+    }
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+
+      const input = articleField.value.trim().split(/[\s,;]+/).filter(Boolean);
+      if (input.length < 1 || input.length > 10 ||
+          input.some(value => !/^[a-z0-9][a-z0-9._/-]{0,39}$/i.test(value))) {
+        status.textContent = "Bitte 1 bis 10 gültige Artikelnummern eingeben.";
+        return;
+      }
+
+      const workerUrl = worker.value.trim();
+      if (!URL.canParse(workerUrl) || new URL(workerUrl).protocol !== "https:") {
+        status.textContent = "Bitte eine Worker-URL mit HTTPS verwenden.";
+        return;
+      }
+
+      const articles = [...new Set(input.map(value => value.toUpperCase()))];
+      const shopIds = Object.keys(shops);
+      const previousShipping = new Map(views.map(view => [view.name, view.shipping.value]));
+      views.length = 0;
+      results.replaceChildren();
+      recommendation.textContent = "";
+      status.textContent = "Shops werden abgefragt …";
+      button.disabled = true;
+      worker.disabled = true;
+      articleField.disabled = true;
+
+      try {
+        const responses = await Promise.allSettled(shopIds.map(shop => getShop(workerUrl, shop, articles)));
+
+        responses.forEach((response, i) => {
+          const shop = shopIds[i];
+          if (response.status === "fulfilled") {
+            showShop(shop, response.value, previousShipping);
+          } else {
+            const section = append(results, "section");
+            append(section, "h2", shops[shop]);
+            const message = response.reason?.name === "TypeError"
+              ? "Worker nicht erreichbar. URL und CORS-Freigabe prüfen."
+              : response.reason?.message ?? "Shopabfrage fehlgeschlagen.";
+            append(section, "p", message);
+          }
+        });
+
+        updateTotals();
+        status.textContent = "Vergleich abgeschlossen.";
+      } finally {
+        button.disabled = false;
+        worker.disabled = false;
+        articleField.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
