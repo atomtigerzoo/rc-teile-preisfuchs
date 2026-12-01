@@ -4,300 +4,21 @@
 // eindeutigen Produktlink ermitteln, die Produktdetailseite auslesen
 // und Preis sowie Lagerstatus melden. Fehler werden pro Artikel als
 // `status` gemeldet, nie geworfen.
-
-// ---------------------------------------------------------------------------
-// Shop-Konfiguration
 //
-// search    Suchergebnisseite des Shops.
-// param     Query-Parameter, über den die Artikelnummer übergeben wird.
-// matches   Gehört der Suchtreffer (Produkt-URL, Linktext) zum Artikel?
-// canonical Produktlink auf die stabilen Parameter kürzen.
-// collect   Registriert die HTMLRewriter-Handler, die Suchtreffer melden.
-// collectOffer  Registriert die Handler für die Preisquellen der Detailseite.
-// interpretOffer    Wertet gesammelte Shop-Daten aus (Preisquellen, Bestand).
-// priceSources  Liefert die Textquellen, aus denen der Preis gelesen wird.
-// verifyOffer   Prüft optional die Detailseite gegen die Artikelnummer.
-// name      Anzeigename im Frontend (über /api/config).
-// shipping  Versandkosten in Cent: fee, freeFrom (versandfrei ab diesem
-//           Warenwert), tiers ([Warenwert-Obergrenze, Gebühr]), maxTotal
-//           (Obergrenze, ab der die Zahlungart abgelehnt wird).
-// rates     Versand- und Zahlungsvarianten mit label (Seidel).
-// manual    true: wird nicht gescraped, dient nur der Konfiguration (Tamico).
-// searchTemplate  Suchlink-Vorlage mit {article}-Platzhalter (Tamico).
-// ---------------------------------------------------------------------------
+// Shop-Konfiguration, Artikelnummern-Regel, Statustexte und die
+// öffentliche /api/config stehen in config.js.
 
-const shops = {
-  seidel: {
-    name: "Seidel",
-    search: "https://www.modellbau-seidel.de/index.php?incl=9&sfirma=alle&mth3=sinfo",
-    param: "sbest",
+import { ARTICLE_NUMBER, articleRule, publicConfig, shops } from "./config.js";
 
-    // Seidel unterscheidet Versandart und Zahlungsart; PayPal ist auf
-    // einen Gesamtbetrag von 100 € begrenzt, versandfrei ab 199 € Warenwert.
-    rates: {
-      bankStandard: { label: "Standard mit Banküberweisung", fee: 399, freeFrom: 19900 },
-      paypalStandard: { label: "Standard mit PayPal", fee: 599, maxTotal: 100000 },
-      bankPackage: { label: "Paket mit Banküberweisung", fee: 799 },
-      paypalPackage: { label: "Paket mit PayPal", fee: 799, maxTotal: 100000 },
-    },
-
-    // Die Suchergebnisse verlinken Produkte direkt; die Bestellnummer
-    // steckt im best=-Parameter, daneben muss firma gesetzt sein.
-    matches(url, label, article) {
-      return url.pathname === "/index.php" && url.searchParams.has("firma") &&
-        sameNumber(url.searchParams.get("best") ?? "", article);
-    },
-
-    // Link auf firma und best kürzen, damit er ohne Sitzung aufrufbar bleibt.
-    canonical(url) {
-      url.search = new URLSearchParams({
-        firma: url.searchParams.get("firma"),
-        best: url.searchParams.get("best"),
-      });
-      return url;
-    },
-
-    collect(rewriter, add) {
-      rewriter.on('a[href*="best="]', { element(el) { add(el.getAttribute("href"), ""); } });
-    },
-
-    // Preisquelle ist der Seitentext; die Lagerlabels sammeln wir getrennt.
-    collectOffer(rewriter, page) {
-      rewriter
-        .on("body", { text(chunk) {
-          if (page.body.length < 80000) {
-            page.body += chunk.text + (chunk.lastInTextNode ? " " : "");
-          }
-        } })
-        .on('a[href*="incl=15"] font', {
-          element() { page.labels.push(""); },
-          text(chunk) { page.labels[page.labels.length - 1] += chunk.text; },
-        });
-    },
-
-    priceSources: page => [page.body],
-  },
-
-  bochum: {
-    name: "Bochum",
-    search: "https://www.modellbau-bochum.de/search/",
-    param: "qs",
-    shipping: { fee: 695, freeFrom: 20000 },
-
-    // Die Trefferliste zeigt Produktlinks; die Artikelnummer muss als
-    // eigenständige Nummer im Linktext vorkommen.
-    matches(url, label, article) {
-      return tokens(label).some(token => sameNumber(token, article));
-    },
-
-    // Tracking-Parameter entfernen.
-    canonical(url) {
-      url.searchParams.delete("slotID");
-      return url;
-    },
-
-    collect(rewriter, add) {
-      let candidate;
-      rewriter.on(".product-list .productbox-title a[href]", {
-        element(el) {
-          candidate = { href: el.getAttribute("href"), label: "" };
-          const current = candidate;
-          el.onEndTag(() => add(current.href, current.label));
-        },
-        text(chunk) { candidate.label += chunk.text; },
-      });
-    },
-
-    // Der Preis steht im Seitentitel; der Lagerstatus kommt aus den
-    // Microdaten, die readOffer bereits sammelt.
-    collectOffer() {},
-
-    priceSources: page => [page.title],
-  },
-
-  berlinski: {
-    name: "Berlinski",
-    search: "https://www.modellbau-berlinski.de/katalog/search",
-    param: "do",
-    shipping: { fee: 599, freeFrom: 15000 },
-
-    // Wie Bochum: Artikelnummer als eigene Nummer im Linktext.
-    matches(url, label, article) {
-      return tokens(label).some(token => sameNumber(token, article));
-    },
-
-    // Tracking-Parameter entfernen.
-    canonical(url) {
-      url.searchParams.delete("slotID");
-      return url;
-    },
-
-    // Produktkarten: Hersteller und Produktname bilden gemeinsam den Linktext.
-    collect(rewriter, add) {
-      let card;
-      rewriter
-        .on(".artbox", { element(el) {
-          card = { href: null, label: "" };
-          const current = card;
-          el.onEndTag(() => add(current.href, current.label));
-        } })
-        .on(".artbox .manufacturer", { text(chunk) {
-          card.label += chunk.text + (chunk.lastInTextNode ? " " : "");
-        } })
-        .on(".artbox .title a[href]", { element(el) { card.href = el.getAttribute("href"); } });
-    },
-
-    // Preisquelle sind die Überschriften der Detailseite.
-    collectOffer(rewriter, page) {
-      rewriter.on("h2", {
-        element() { page.headings.push(""); },
-        text(chunk) { page.headings[page.headings.length - 1] += chunk.text; },
-      });
-    },
-
-    priceSources: page => page.headings,
-  },
-
-  metz: {
-    name: "Metz",
-    search: "https://modellbau-metz.com/katalog/search",
-    param: "do",
-    shipping: { fee: 595 },
-
-    // Die Trefferliste nennt die Artikelnummer weder im Link noch im
-    // Titel. Jeder Kartentreffer gilt daher als Kandidat; ob wirklich
-    // der gesuchte Artikel dahintersteckt, prüft verifyOffer anhand der
-    // SKU der Detailseite.
-    matches() { return true; },
-
-    canonical: url => url,
-
-    // Produktkarten: Der Beschreibungslink führt zur Detailseite.
-    collect(rewriter, add) {
-      let card;
-      rewriter
-        .on(".artbox", { element(el) {
-          card = { href: null, label: "" };
-          const current = card;
-          el.onEndTag(() => add(current.href, current.label));
-        } })
-        .on(".artbox .description a[href]", { element(el) { card.href = el.getAttribute("href"); } });
-    },
-
-    // Preisquelle sind die Microdata-Preise der Detailseite.
-    collectOffer(rewriter, page) {
-      rewriter.on('span[itemprop="price"]', { text(chunk) { page.prices.push(chunk.text); } });
-    },
-
-    priceSources: page => page.prices,
-
-    // Die SKU ("TA300054476") muss zur Artikelnummer passen.
-    verifyOffer(page, article) {
-      return tokens(page.sku).some(token => sameNumber(token, article));
-    },
-  },
-
-  rcfox: {
-    name: "RCFOX",
-    search: "https://www.rcfox.de/search",
-    param: "qs",
-    shipping: { tiers: [[2500, 390], [6000, 490], [15000, 590]], freeFrom: 15000 },
-
-    // Die Artikelnummer steckt im URL-Slug des Produktlinks
-    // ("SD300054476-…"), nicht im Linktext; Herstellerpräfix (SD, HT, KY)
-    // fällt weg, wenn direkt Ziffern folgen.
-    matches(url, label, article) {
-      return url.pathname.split(/[^A-Za-z0-9]+/).filter(Boolean)
-        .map(token => token.replace(/^[A-Za-z]+(?=\d)/, ""))
-        .some(token => sameNumber(token, article));
-    },
-
-    canonical: url => url,
-
-    collect(rewriter, add) {
-      // RCfox setzt die Klasse direkt auf den Anker, nicht auf den Container.
-      rewriter.on("a.productbox-title[href]", { element(el) { add(el.getAttribute("href"), ""); } });
-    },
-
-    // Preis und Lagerstatus stehen im JSON-LD der Detailseite
-    // (schema.org/Product mit offers.price und offers.availability).
-    collectOffer(rewriter, page) {
-      let script;
-      rewriter.on('script[type="application/ld+json"]', {
-        element(el) {
-          script = { text: "" };
-          el.onEndTag(() => {
-            try {
-              const data = JSON.parse(script.text);
-              for (const entry of Array.isArray(data) ? data : [data]) {
-                if (entry["@type"] === "Product") page.products.push(entry);
-              }
-            } catch {
-              // Unvollständiges oder nicht-Produkt-Schema bleibt unbeachtet.
-            }
-          });
-        },
-        text(chunk) { script.text += chunk.text; },
-      });
-    },
-
-    interpretOffer(page, stock) {
-      const product = page.products[0];
-      if (!product) return;
-      page.product = product;
-      const availability = product.offers?.availability;
-      if (availability) stock.add(availability.split("/").pop());
-    },
-
-    priceSources: page => page.product ? [String(page.product.offers.price)] : [],
-  },
-
-  // Tamico wird nicht gescraped: Das Frontend baut nur den Suchlink,
-  // der Rest bleibt manuell.
-  tamico: {
-    name: "Tamico",
-    manual: true,
-    searchTemplate: "https://tamico.de/#bms_q={article}|filter",
-    shipping: { fee: 499, freeFrom: 15000 },
-  },
-};
-
-// Konfiguration, die das Frontend über /api/config bezieht: Anzeigename,
-// Versandtarife, Zahlungsvarianten, Tamico-Suchlink. Die Scraping- und
-// Auswertungsfelder bleiben im Worker.
-const publicConfig = {
-  shops: Object.fromEntries(Object.entries(shops).map(([id, shop]) => {
-    const config = { name: shop.name };
-    if (shop.manual) config.manual = true;
-    if (shop.shipping) config.shipping = shop.shipping;
-    if (shop.rates) config.rates = shop.rates;
-    if (shop.searchTemplate) config.searchTemplate = shop.searchTemplate;
-    return [id, config];
-  })),
-};
 
 // ---------------------------------------------------------------------------
-// Text- und Nummern-Helfer
+// Text-Helfer
 // ---------------------------------------------------------------------------
 
 // Entities der Shop-Seiten auflösen und Whitespace zusammenfassen.
 function normalize(value) {
   return value.replace(/&(?:nbsp|#160|#x0*a0);/gi, " ")
     .replace(/&(?:euro|#8364|#x20ac);/gi, "€").replace(/\s+/g, " ").trim();
-}
-
-// Alphanumerische Nummern aus einem Linktext; abschließende Punkte von
-// Satzzeichen fallen weg.
-function tokens(label) {
-  return (label.match(/[A-Za-z0-9][A-Za-z0-9._/-]*/g) ?? [])
-    .map(token => token.replace(/[.]+$/, ""));
-}
-
-// Artikelnummern vergleichbar machen: Groß- und Kleinschreibung egal,
-// Tamiya-Präfixe entfernen, damit "TA-300054476" und "54476" gleich sind.
-function sameNumber(a, b) {
-  const key = value => value.toUpperCase().replace(/^(?:TA-?)?3000(?=\d{5}$)|^TA-?(?=\d{5}$)/, "");
-  return key(a) === key(b);
 }
 
 // ---------------------------------------------------------------------------
@@ -319,7 +40,7 @@ function shopLink(href, base) {
 // Ziel gegen Origin-Wechsel und Zugangsdaten prüfen kann.
 async function get(url) {
   const signal = AbortSignal.timeout(8000);
-  const options = { signal, redirect: "manual" };
+  const options = /** @type {RequestInit} */ ({ signal, redirect: "manual" });
   const response = await fetch(url, options);
   if (![301, 302, 303, 307, 308].includes(response.status)) return response;
 
@@ -497,9 +218,6 @@ async function checkArticle(shop, article) {
 // Antwort: { results: [{ article, links, priceCents, availability, status }] }
 // ---------------------------------------------------------------------------
 
-const MAX_ARTICLES = 10;
-const ARTICLE_NUMBER = /^[a-z0-9][a-z0-9._/-]{0,39}$/i;
-
 export default {
   async fetch(request) {
     const json = (data, status = 200, extraHeaders = {}) => {
@@ -526,17 +244,18 @@ export default {
     if (!Object.hasOwn(shops, shop) || shops[shop].manual) {
       return json({ error: "shop muss seidel, bochum, berlinski, metz oder rcfox sein." }, 400);
     }
-    if (articles.length < 1 || articles.length > MAX_ARTICLES ||
+    if (articles.length < 1 || articles.length > articleRule.max ||
         articles.some(article => !ARTICLE_NUMBER.test(article))) {
-      return json({ error: "Erwartet werden 1 bis 10 gültige Artikelnummern." }, 400);
+      return json({ error: "Erwartet werden 1 bis " + articleRule.max +
+        " gültige Artikelnummern." }, 400);
     }
 
     // Doppelte Nummern nur einmal abfragen; Reihenfolge bleibt erhalten.
     const unique = [...new Set(articles.map(article => article.toUpperCase()))];
     const results = [];
 
-    // Seidel drosseln (sequenziell abrufen), sonst drei Artikel parallel.
-    const parallelism = shop === "seidel" ? 1 : 3;
+    // Shop-spezifische Drosselung, sonst drei Artikel parallel.
+    const parallelism = shops[shop].parallelism ?? 3;
     for (let i = 0; i < unique.length; i += parallelism) {
       results.push(...await Promise.all(unique.slice(i, i + parallelism)
         .map(article => checkArticle(shop, article))));

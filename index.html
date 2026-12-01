@@ -24,13 +24,15 @@
     <div id="results"></div>
   </main>
 
-  <script>
+  <script type="module">
+    import { shippingFor, baseFee } from "./shipping.js";
     // ---------------------------------------------------------------------
     // Konfiguration
     // ---------------------------------------------------------------------
 
     // Konfiguration aus dem Worker (/api/config): Anzeigenamen,
-    // Versandtarife, Seidel-Zahlvarianten und der Tamico-Suchlink.
+    // Versandtarife, Seidel-Zahlvarianten, Tamico-Suchlink,
+    // Artikelnummern-Regel und Statustexte.
     let config;
 
     const configReady = fetch(new URL("/api/config", window.location.origin))
@@ -68,20 +70,6 @@
 
     const euro = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
     const money = cents => euro.format(cents / 100);
-
-    // Versandkosten zu einem Warenwert: gestaffelt (RCFOX) oder pauschal.
-    function shippingFor(rate, subtotal) {
-      if (rate.tiers) {
-        const tier = rate.tiers.find(([limit]) => subtotal <= limit);
-        return tier ? tier[1] : 0;
-      }
-      return subtotal >= (rate.freeFrom ?? Infinity) ? 0 : rate.fee;
-    }
-
-    // Grundtarif für die Hinweiszeile, solange kein Warenwert bekannt ist.
-    function baseFee(rate) {
-      return rate.tiers ? rate.tiers[0][1] : rate.fee;
-    }
 
     // Pro Shop ein Eintrag: Zeilen, Abdeckungs- und Summenabsatz.
     const views = [];
@@ -125,23 +113,14 @@
     // ---------------------------------------------------------------------
 
     function articleStatus(row) {
+      const labels = config.status;
       if (row.status === "found") {
         // Lieferstatus aus schema.org-Vokabular des Shops.
-        return ({
-          InStock: "Auf Lager", LimitedAvailability: "Begrenzt verfügbar",
-          OutOfStock: "Nicht auf Lager", SoldOut: "Ausverkauft",
-          Discontinued: "Nicht mehr lieferbar", PreOrder: "Vorbestellbar",
-          BackOrder: "Nachbestellung", PreSale: "Vorverkauf", InStoreOnly: "Nur im Laden",
-        })[row.availability] ?? "Lieferstatus prüfen";
+        return labels.availability[row.availability] ?? labels.fallback.availability;
       }
 
       // Such- und Fehlerstatus aus der API.
-      return ({
-        manual_only: "Manuell prüfen", no_exact_match: "Kein eindeutiger Treffer",
-        ambiguous: "Mehrere Treffer", search_http_error: "Suche fehlgeschlagen",
-        product_http_error: "Produktseite nicht abrufbar", request_failed: "Abruf fehlgeschlagen",
-        error_page: "Shop meldet einen Fehler",
-      })[row.status] ?? "Status unbekannt";
+      return labels.api[row.status] ?? labels.fallback.api;
     }
 
     // ---------------------------------------------------------------------
@@ -256,8 +235,8 @@
       url.searchParams.set("shop", shop);
       url.searchParams.set("articles", articles.join(","));
 
-      // Seidel fragt sequenziell ab und braucht deshalb mehr Zeit.
-      const timeout = shop === "seidel" ? 170000 : 75000;
+      // Zeitbudget aus der Shop-Konfiguration, sonst der übliche Wert.
+      const timeout = config.shops[shop].timeoutMs ?? 75000;
       const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
       const data = await response.json().catch(() => {
         throw new Error(response.ok
@@ -292,11 +271,14 @@
         return;
       }
 
-      // Eingabe prüfen: 1 bis 10 gültige Artikelnummern, Duplikate entfernen.
+      // Eingabe prüfen: 1 bis max gültige Artikelnummern, Duplikate entfernen.
+      const articleRule = config.article;
+      const articlePattern = new RegExp(articleRule.pattern, "i");
       const input = articleField.value.trim().split(/[\s,;]+/).filter(Boolean);
-      if (input.length < 1 || input.length > 10 ||
-          input.some(value => !/^[a-z0-9][a-z0-9._/-]{0,39}$/i.test(value))) {
-        status.textContent = "Bitte 1 bis 10 gültige Artikelnummern eingeben.";
+      if (input.length < 1 || input.length > articleRule.max ||
+          input.some(value => !articlePattern.test(value))) {
+        status.textContent = "Bitte 1 bis " + articleRule.max +
+          " gültige Artikelnummern eingeben.";
         return;
       }
 
