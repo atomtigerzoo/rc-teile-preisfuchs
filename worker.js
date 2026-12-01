@@ -17,6 +17,13 @@
 // interpretOffer    Wertet gesammelte Shop-Daten aus (Preisquellen, Bestand).
 // priceSources  Liefert die Textquellen, aus denen der Preis gelesen wird.
 // verifyOffer   Prüft optional die Detailseite gegen die Artikelnummer.
+// name      Anzeigename im Frontend (über /api/config).
+// shipping  Versandkosten in Cent: fee, freeFrom (versandfrei ab diesem
+//           Warenwert), tiers ([Warenwert-Obergrenze, Gebühr]), maxTotal
+//           (Obergrenze, ab der die Zahlungart abgelehnt wird).
+// rates     Versand- und Zahlungsvarianten mit label (Seidel).
+// manual    true: wird nicht gescraped, dient nur der Konfiguration (Tamico).
+// searchTemplate  Suchlink-Vorlage mit {article}-Platzhalter (Tamico).
 // ---------------------------------------------------------------------------
 
 const shops = {
@@ -24,6 +31,15 @@ const shops = {
     name: "Seidel",
     search: "https://www.modellbau-seidel.de/index.php?incl=9&sfirma=alle&mth3=sinfo",
     param: "sbest",
+
+    // Seidel unterscheidet Versandart und Zahlungsart; PayPal ist auf
+    // einen Gesamtbetrag von 100 € begrenzt, versandfrei ab 199 € Warenwert.
+    rates: {
+      bankStandard: { label: "Standard mit Banküberweisung", fee: 399, freeFrom: 19900 },
+      paypalStandard: { label: "Standard mit PayPal", fee: 599, maxTotal: 100000 },
+      bankPackage: { label: "Paket mit Banküberweisung", fee: 799 },
+      paypalPackage: { label: "Paket mit PayPal", fee: 799, maxTotal: 100000 },
+    },
 
     // Die Suchergebnisse verlinken Produkte direkt; die Bestellnummer
     // steckt im best=-Parameter, daneben muss firma gesetzt sein.
@@ -66,6 +82,7 @@ const shops = {
     name: "Bochum",
     search: "https://www.modellbau-bochum.de/search/",
     param: "qs",
+    shipping: { fee: 695, freeFrom: 20000 },
 
     // Die Trefferliste zeigt Produktlinks; die Artikelnummer muss als
     // eigenständige Nummer im Linktext vorkommen.
@@ -102,6 +119,7 @@ const shops = {
     name: "Berlinski",
     search: "https://www.modellbau-berlinski.de/katalog/search",
     param: "do",
+    shipping: { fee: 599, freeFrom: 15000 },
 
     // Wie Bochum: Artikelnummer als eigene Nummer im Linktext.
     matches(url, label, article) {
@@ -144,6 +162,7 @@ const shops = {
     name: "Metz",
     search: "https://modellbau-metz.com/katalog/search",
     param: "do",
+    shipping: { fee: 595 },
 
     // Die Trefferliste nennt die Artikelnummer weder im Link noch im
     // Titel. Jeder Kartentreffer gilt daher als Kandidat; ob wirklich
@@ -182,6 +201,7 @@ const shops = {
     name: "RCFOX",
     search: "https://www.rcfox.de/search",
     param: "qs",
+    shipping: { tiers: [[2500, 390], [6000, 490], [15000, 590]], freeFrom: 15000 },
 
     // Die Artikelnummer steckt im URL-Slug des Produktlinks
     // ("SD300054476-…"), nicht im Linktext; Herstellerpräfix (SD, HT, KY)
@@ -231,6 +251,29 @@ const shops = {
 
     priceSources: page => page.product ? [String(page.product.offers.price)] : [],
   },
+
+  // Tamico wird nicht gescraped: Das Frontend baut nur den Suchlink,
+  // der Rest bleibt manuell.
+  tamico: {
+    name: "Tamico",
+    manual: true,
+    searchTemplate: "https://tamico.de/#bms_q={article}|filter",
+    shipping: { fee: 499, freeFrom: 15000 },
+  },
+};
+
+// Konfiguration, die das Frontend über /api/config bezieht: Anzeigename,
+// Versandtarife, Zahlungsvarianten, Tamico-Suchlink. Die Scraping- und
+// Auswertungsfelder bleiben im Worker.
+const publicConfig = {
+  shops: Object.fromEntries(Object.entries(shops).map(([id, shop]) => {
+    const config = { name: shop.name };
+    if (shop.manual) config.manual = true;
+    if (shop.shipping) config.shipping = shop.shipping;
+    if (shop.rates) config.rates = shop.rates;
+    if (shop.searchTemplate) config.searchTemplate = shop.searchTemplate;
+    return [id, config];
+  })),
 };
 
 // ---------------------------------------------------------------------------
@@ -447,7 +490,10 @@ async function checkArticle(shop, article) {
 // ---------------------------------------------------------------------------
 // HTTP-Schnittstelle
 //
-// GET /api?shop=<name>&articles=<1 bis 10 Artikelnummern>
+// GET /api/config
+// Antwort: { shops: { <id>: { name, manual?, shipping?, rates?, searchTemplate? } } }
+//
+// GET /api?shop=<id>&articles=<1 bis 10 Artikelnummern>
 // Antwort: { results: [{ article, links, priceCents, availability, status }] }
 // ---------------------------------------------------------------------------
 
@@ -463,6 +509,12 @@ export default {
     };
 
     const url = new URL(request.url);
+    if (url.pathname === "/api/config") {
+      if (request.method !== "GET") {
+        return json({ error: "Diese Methode ist nicht verfügbar." }, 405, { Allow: "GET" });
+      }
+      return json(publicConfig);
+    }
     if (url.pathname !== "/api") return json({ error: "Dieser Pfad existiert nicht." }, 404);
     if (request.method !== "GET") {
       return json({ error: "Diese Methode ist nicht verfügbar." }, 405, { Allow: "GET" });
@@ -471,7 +523,7 @@ export default {
     const shop = url.searchParams.get("shop");
     const articles = (url.searchParams.get("articles") ?? "").trim().split(/[\s,;]+/).filter(Boolean);
 
-    if (!Object.hasOwn(shops, shop)) {
+    if (!Object.hasOwn(shops, shop) || shops[shop].manual) {
       return json({ error: "shop muss seidel, bochum, berlinski, metz oder rcfox sein." }, 400);
     }
     if (articles.length < 1 || articles.length > MAX_ARTICLES ||

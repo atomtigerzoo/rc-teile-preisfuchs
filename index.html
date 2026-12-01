@@ -29,34 +29,30 @@
     // Konfiguration
     // ---------------------------------------------------------------------
 
-    const shops = {
-      seidel: "Seidel", bochum: "Bochum", berlinski: "Berlinski",
-      metz: "Metz", rcfox: "RCFOX", tamico: "Tamico",
-    };
+    // Konfiguration aus dem Worker (/api/config): Anzeigenamen,
+    // Versandtarife, Seidel-Zahlvarianten und der Tamico-Suchlink.
+    let config;
 
-    // Shops, die der Worker abfragt. Tamico wird nicht gescraped:
-    // Die Seite baut nur den Suchlink, der Rest bleibt manuell.
-    const apiShops = ["seidel", "bochum", "berlinski", "metz", "rcfox"];
+    const configReady = fetch(new URL("/api/config", window.location.origin))
+      .then(response => {
+        if (!response.ok) throw new Error("HTTP " + response.status);
+        return response.json();
+      })
+      .then(data => {
+        if (typeof data?.shops !== "object" || data.shops === null) {
+          throw new Error("Unerwartete Konfiguration.");
+        }
+        return config = data;
+      });
 
-    // Versandkosten in Cent. freeFrom = versandfrei ab diesem Warenwert,
-    // tiers = gestaffelte Gebühren [Warenwert-Obergrenze, Gebühr],
-    // maxTotal = Obergrenze, ab der die Zahlungart abgelehnt wird.
-    const shippingRates = {
-      bochum: { fee: 695, freeFrom: 20000 },
-      berlinski: { fee: 599, freeFrom: 15000 },
-      metz: { fee: 595 },
-      rcfox: { tiers: [[2500, 390], [6000, 490], [15000, 590]], freeFrom: 15000 },
-      tamico: { fee: 499, freeFrom: 15000 },
-    };
-
-    // Seidel unterscheidet Versandart und Zahlungsart; PayPal ist auf
-    // einen Gesamtbetrag von 100 € begrenzt, versandfrei ab 199 € Warenwert.
-    const seidelRates = {
-      bankStandard: { label: "Standard mit Banküberweisung", fee: 399, freeFrom: 19900 },
-      paypalStandard: { label: "Standard mit PayPal", fee: 599, maxTotal: 100000 },
-      bankPackage: { label: "Paket mit Banküberweisung", fee: 799 },
-      paypalPackage: { label: "Paket mit PayPal", fee: 799, maxTotal: 100000 },
-    };
+    // Auswahl der Seidel-Varianten aufbauen, sobald die Konfiguration da ist.
+    configReady.then(() => {
+      for (const [key, rate] of Object.entries(config.shops.seidel.rates)) {
+        append(seidelShipping, "option", rate.label).value = key;
+      }
+    }).catch(() => {
+      status.textContent = "Konfiguration konnte nicht geladen werden.";
+    });
 
     // ---------------------------------------------------------------------
     // DOM und Formatierung
@@ -116,7 +112,8 @@
     function tamicoSearch(article) {
       return {
         article,
-        links: { search: "https://tamico.de/#bms_q=" + encodeURIComponent(article) + "|filter", product: null },
+        links: { search: config.shops.tamico.searchTemplate
+          .replace("{article}", encodeURIComponent(article)), product: null },
         priceCents: null,
         availability: null,
         status: "manual_only",
@@ -152,8 +149,7 @@
     // ---------------------------------------------------------------------
 
     // Shop-Abschnitt mit Abdeckung, Ergebnistabelle und Summenzeile aufbauen.
-    function showShop(shop, rows) {
-      const name = shops[shop];
+    function showShop(shop, name, rows) {
       const section = append(results, "section");
       append(section, "h2", name);
       const coverage = append(append(section, "p"), "strong");
@@ -190,9 +186,10 @@
       const comparable = [];
 
       for (const view of views) {
+        const shopConfig = config.shops[view.shop];
         const rate = view.shop === "seidel"
-          ? (seidelRates[seidelShipping.value] ?? seidelRates.bankStandard)
-          : shippingRates[view.shop];
+          ? (shopConfig.rates[seidelShipping.value] ?? Object.values(shopConfig.rates)[0])
+          : shopConfig.shipping;
 
         // Preise zählen, solange der Bestand nicht negativ bestätigt ist;
         // für die Vollständigkeit zählt nur bestätigter Bestand (InStock).
@@ -282,13 +279,18 @@
     // Formular
     // ---------------------------------------------------------------------
 
-    for (const [key, rate] of Object.entries(seidelRates)) {
-      append(seidelShipping, "option", rate.label).value = key;
-    }
     seidelShipping.addEventListener("change", updateTotals);
 
     form.addEventListener("submit", async event => {
       event.preventDefault();
+
+      // Ohne Konfiguration kein Vergleich; die Meldung setzt das Laden.
+      try {
+        config ??= await configReady;
+      } catch {
+        status.textContent = "Konfiguration konnte nicht geladen werden.";
+        return;
+      }
 
       // Eingabe prüfen: 1 bis 10 gültige Artikelnummern, Duplikate entfernen.
       const input = articleField.value.trim().split(/[\s,;]+/).filter(Boolean);
@@ -309,15 +311,16 @@
       try {
         // Alle Worker-Shops parallel abfragen; Ausfälle erscheinen als
         // eigener Abschnitt, stoppen aber den Gesamtvergleich nicht.
+        const apiShops = Object.keys(config.shops).filter(id => !config.shops[id].manual);
         const responses = await Promise.allSettled(apiShops.map(shop => getShop(shop, articles)));
 
         responses.forEach((response, i) => {
           const shop = apiShops[i];
           if (response.status === "fulfilled") {
-            showShop(shop, response.value);
+            showShop(shop, config.shops[shop].name, response.value);
           } else {
             const section = append(results, "section");
-            append(section, "h2", shops[shop]);
+            append(section, "h2", config.shops[shop].name);
             const message = response.reason?.name === "TypeError"
               ? "Die API ist gerade nicht erreichbar."
               : response.reason?.message ?? "Shopabfrage fehlgeschlagen.";
@@ -327,7 +330,7 @@
         });
 
         // Tamico ohne API: nur Suchlinks zu den Artikeln.
-        showShop("tamico", articles.map(tamicoSearch));
+        showShop("tamico", config.shops.tamico.name, articles.map(tamicoSearch));
         updateTotals();
         status.textContent = "Vergleich abgeschlossen.";
       } finally {
