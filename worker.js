@@ -14,7 +14,9 @@
 // canonical Produktlink auf die stabilen Parameter kürzen.
 // collect   Registriert die HTMLRewriter-Handler, die Suchtreffer melden.
 // collectOffer  Registriert die Handler für die Preisquellen der Detailseite.
+// interpretOffer    Wertet gesammelte Shop-Daten aus (Preisquellen, Bestand).
 // priceSources  Liefert die Textquellen, aus denen der Preis gelesen wird.
+// verifyOffer   Prüft optional die Detailseite gegen die Artikelnummer.
 // ---------------------------------------------------------------------------
 
 const shops = {
@@ -137,6 +139,98 @@ const shops = {
 
     priceSources: page => page.headings,
   },
+
+  metz: {
+    name: "Metz",
+    search: "https://modellbau-metz.com/katalog/search",
+    param: "do",
+
+    // Die Trefferliste nennt die Artikelnummer weder im Link noch im
+    // Titel. Jeder Kartentreffer gilt daher als Kandidat; ob wirklich
+    // der gesuchte Artikel dahintersteckt, prüft verifyOffer anhand der
+    // SKU der Detailseite.
+    matches() { return true; },
+
+    canonical: url => url,
+
+    // Produktkarten: Der Beschreibungslink führt zur Detailseite.
+    collect(rewriter, add) {
+      let card;
+      rewriter
+        .on(".artbox", { element(el) {
+          card = { href: null, label: "" };
+          const current = card;
+          el.onEndTag(() => add(current.href, current.label));
+        } })
+        .on(".artbox .description a[href]", { element(el) { card.href = el.getAttribute("href"); } });
+    },
+
+    // Preisquelle sind die Microdata-Preise der Detailseite.
+    collectOffer(rewriter, page) {
+      rewriter.on('span[itemprop="price"]', { text(chunk) { page.prices.push(chunk.text); } });
+    },
+
+    priceSources: page => page.prices,
+
+    // Die SKU ("TA300054476") muss zur Artikelnummer passen.
+    verifyOffer(page, article) {
+      return tokens(page.sku).some(token => sameNumber(token, article));
+    },
+  },
+
+  rcfox: {
+    name: "RCFOX",
+    search: "https://www.rcfox.de/search",
+    param: "qs",
+
+    // Die Artikelnummer steckt im URL-Slug des Produktlinks
+    // ("SD300054476-…"), nicht im Linktext; Herstellerpräfix (SD, HT, KY)
+    // fällt weg, wenn direkt Ziffern folgen.
+    matches(url, label, article) {
+      return url.pathname.split(/[^A-Za-z0-9]+/).filter(Boolean)
+        .map(token => token.replace(/^[A-Za-z]+(?=\d)/, ""))
+        .some(token => sameNumber(token, article));
+    },
+
+    canonical: url => url,
+
+    collect(rewriter, add) {
+      // RCfox setzt die Klasse direkt auf den Anker, nicht auf den Container.
+      rewriter.on("a.productbox-title[href]", { element(el) { add(el.getAttribute("href"), ""); } });
+    },
+
+    // Preis und Lagerstatus stehen im JSON-LD der Detailseite
+    // (schema.org/Product mit offers.price und offers.availability).
+    collectOffer(rewriter, page) {
+      let script;
+      rewriter.on('script[type="application/ld+json"]', {
+        element(el) {
+          script = { text: "" };
+          el.onEndTag(() => {
+            try {
+              const data = JSON.parse(script.text);
+              for (const entry of Array.isArray(data) ? data : [data]) {
+                if (entry["@type"] === "Product") page.products.push(entry);
+              }
+            } catch {
+              // Unvollständiges oder nicht-Produkt-Schema bleibt unbeachtet.
+            }
+          });
+        },
+        text(chunk) { script.text += chunk.text; },
+      });
+    },
+
+    interpretOffer(page, stock) {
+      const product = page.products[0];
+      if (!product) return;
+      page.product = product;
+      const availability = product.offers?.availability;
+      if (availability) stock.add(availability.split("/").pop());
+    },
+
+    priceSources: page => page.product ? [String(page.product.offers.price)] : [],
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -196,12 +290,17 @@ async function get(url) {
 // Suchergebnisseite
 // ---------------------------------------------------------------------------
 
-// Preismuster pro Shop. `amount` erkennt Beträge wie "1.234,56 €".
+// Preismuster pro Shop. `amount` erkennt Beträge wie "1.234,56 €",
+// `plainAmount` Beträge ohne Währungszeichen ("32.30") aus Microdata
+// und JSON-LD.
 const amount = /(\d+(?:[.,]\d{3})*[.,]\d{2})\s*€/.source;
+const plainAmount = /(\d+(?:[.]\d{3})*[.]\d{2})/.source;
 const pricePatterns = {
   seidel: new RegExp("\\bPreis:\\s*" + amount, "i"),
   bochum: new RegExp(amount + "\\s*$"),
   berlinski: new RegExp("^" + amount),
+  metz: new RegExp("^" + plainAmount + "$"),
+  rcfox: new RegExp("^" + plainAmount + "$"),
 };
 
 // Suchergebnisseite parsen: Seitentitel plus alle Produktlinks, die den
@@ -228,11 +327,11 @@ async function readSearch(response, search, shop, article) {
 // Produktdetailseite
 // ---------------------------------------------------------------------------
 
-// Produktdetailseite parsen: Preis aus der Shop-eigenen Preisquelle und
-// Lagerstatus aus schema.org-Microdaten; bei Seidel zusätzlich aus
-// Textlabels der Detailansicht.
-async function readOffer(response, shop) {
-  const page = { title: "", body: "", headings: [], labels: [] };
+// Produktdetailseite parsen: Preis aus der Shop-eigenen Preisquelle,
+// Lagerstatus aus schema.org-Microdaten, Shop-spezifisches über
+// interpretOffer; verifyOffer kann die Seite gegen die Artikelnummer prüfen.
+async function readOffer(response, shop, article) {
+  const page = { title: "", body: "", headings: [], labels: [], prices: [], products: [], sku: "" };
   const stock = new Set();
 
   const rewriter = new HTMLRewriter()
@@ -240,18 +339,27 @@ async function readOffer(response, shop) {
     .on('[itemprop="availability"]', { element(el) {
       const value = el.getAttribute("href") ?? el.getAttribute("content");
       if (value) stock.add(value.split("/").pop());
-    } });
+    } })
+    .on('[itemprop="sku"]', { text(chunk) { page.sku += chunk.text; } });
 
   // Shop-spezifische Preisquellen einsammeln.
   shops[shop].collectOffer(rewriter, page);
 
   await rewriter.transform(response).arrayBuffer();
 
+  // Shop-spezifische Auswertung (z. B. Seidel-Labels, RCfox JSON-LD).
+  shops[shop].interpretOffer?.(page, stock);
+
   // Seidel: Lagerstatus zusätzlich aus Textlabels ("Auf Lager – sofort lieferbar").
   for (const label of page.labels.map(normalize)) {
     if (/^auf lager\s*sofort lieferbar$/i.test(label)) stock.add("InStock");
     if (/^nicht lieferbar$/i.test(label)) stock.add("OutOfStock");
   }
+
+  // Shop kann die Detailseite gegen die Artikelnummer verifizieren
+  // (Metz: die Suchergebnisliste nennt die Nummer nicht).
+  let verified = true;
+  if (shops[shop].verifyOffer && !shops[shop].verifyOffer(page, article)) verified = false;
 
   // Preis: alle Fundstellen der Preisquellen; nur wenn sie übereinstimmen,
   // gilt der Preis als eindeutig.
@@ -264,6 +372,7 @@ async function readOffer(response, shop) {
   return {
     priceCents: candidates.size === 1 ? [...candidates][0] : null,
     availability: stock.size === 1 ? [...stock][0] || null : null,
+    verified,
   };
 }
 
@@ -297,6 +406,25 @@ async function checkArticle(shop, article) {
       const status = /404|access denied/i.test(title) ? "error_page" : "no_exact_match";
       return { ...row, status };
     }
+    // Mehrere Kandidaten: Lässt sich der Shop eindeutig verifizieren
+    // (Metz-SKU), entscheiden die Detailseiten; sonst bleibt es mehrdeutig.
+    if (links.length > 1 && shops[shop].verifyOffer) {
+      const confirmed = [];
+      for (const link of links.slice(0, 4)) {
+        const detail = await get(link);
+        if (!detail.ok) { await detail.body?.cancel(); continue; }
+        const { verified, ...offer } = await readOffer(detail, shop, article);
+        if (verified) confirmed.push({ link, offer });
+      }
+      if (confirmed.length === 1) {
+        row.links.product = confirmed[0].link;
+        return { ...row, status: "found", ...confirmed[0].offer };
+      }
+      if (confirmed.length > 1) {
+        return { ...row, status: "ambiguous", candidates: confirmed.map(entry => entry.link) };
+      }
+      return { ...row, status: "no_exact_match" };
+    }
     if (links.length > 1) return { ...row, status: "ambiguous", candidates: links };
 
     row.links.product = links[0];
@@ -306,7 +434,11 @@ async function checkArticle(shop, article) {
       return { ...row, status: "product_http_error", httpStatus: detail.status };
     }
 
-    return { ...row, status: "found", ...await readOffer(detail, shop) };
+    // Shop konnte die Detailseite nicht der Artikelnummer zuordnen →
+    // so melden wie ein fehlender Treffer.
+    const { verified, ...offer } = await readOffer(detail, shop, article);
+    if (!verified) return { ...row, status: "no_exact_match" };
+    return { ...row, status: "found", ...offer };
   } catch (error) {
     return { ...row, status: "request_failed", error: error.message };
   }
@@ -340,7 +472,7 @@ export default {
     const articles = (url.searchParams.get("articles") ?? "").trim().split(/[\s,;]+/).filter(Boolean);
 
     if (!Object.hasOwn(shops, shop)) {
-      return json({ error: "shop muss seidel, bochum oder berlinski sein." }, 400);
+      return json({ error: "shop muss seidel, bochum, berlinski, metz oder rcfox sein." }, 400);
     }
     if (articles.length < 1 || articles.length > MAX_ARTICLES ||
         articles.some(article => !ARTICLE_NUMBER.test(article))) {

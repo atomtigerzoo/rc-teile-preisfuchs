@@ -29,17 +29,23 @@
     // Konfiguration
     // ---------------------------------------------------------------------
 
-    const shops = { seidel: "Seidel", bochum: "Bochum", berlinski: "Berlinski", tamico: "Tamico" };
+    const shops = {
+      seidel: "Seidel", bochum: "Bochum", berlinski: "Berlinski",
+      metz: "Metz", rcfox: "RCFOX", tamico: "Tamico",
+    };
 
     // Shops, die der Worker abfragt. Tamico wird nicht gescraped:
     // Die Seite baut nur den Suchlink, der Rest bleibt manuell.
-    const apiShops = ["seidel", "bochum", "berlinski"];
+    const apiShops = ["seidel", "bochum", "berlinski", "metz", "rcfox"];
 
     // Versandkosten in Cent. freeFrom = versandfrei ab diesem Warenwert,
+    // tiers = gestaffelte Gebühren [Warenwert-Obergrenze, Gebühr],
     // maxTotal = Obergrenze, ab der die Zahlungart abgelehnt wird.
     const shippingRates = {
       bochum: { fee: 695, freeFrom: 20000 },
       berlinski: { fee: 599, freeFrom: 15000 },
+      metz: { fee: 595 },
+      rcfox: { tiers: [[2500, 390], [6000, 490], [15000, 590]], freeFrom: 15000 },
       tamico: { fee: 499, freeFrom: 15000 },
     };
 
@@ -66,6 +72,20 @@
 
     const euro = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
     const money = cents => euro.format(cents / 100);
+
+    // Versandkosten zu einem Warenwert: gestaffelt (RCFOX) oder pauschal.
+    function shippingFor(rate, subtotal) {
+      if (rate.tiers) {
+        const tier = rate.tiers.find(([limit]) => subtotal <= limit);
+        return tier ? tier[1] : 0;
+      }
+      return subtotal >= (rate.freeFrom ?? Infinity) ? 0 : rate.fee;
+    }
+
+    // Grundtarif für die Hinweiszeile, solange kein Warenwert bekannt ist.
+    function baseFee(rate) {
+      return rate.tiers ? rate.tiers[0][1] : rate.fee;
+    }
 
     // Pro Shop ein Eintrag: Zeilen, Abdeckungs- und Summenabsatz.
     const views = [];
@@ -195,12 +215,12 @@
           const threshold = rate.freeFrom === undefined
             ? "" : " Versandfrei ab " + money(rate.freeFrom) + " Warenwert.";
           view.summary.textContent = "Warenwert und Endsumme offen. Versandtarif: " +
-            money(rate.fee) + "." + threshold;
+            money(baseFee(rate)) + "." + threshold;
           continue;
         }
 
         const subtotal = priced.reduce((sum, row) => sum + row.priceCents, 0);
-        const shipping = subtotal >= (rate.freeFrom ?? Infinity) ? 0 : rate.fee;
+        const shipping = shippingFor(rate, subtotal);
         const total = subtotal + shipping;
         const amountLabel = complete ? "Warenwert" : "Teilsumme ohne Versand";
 
