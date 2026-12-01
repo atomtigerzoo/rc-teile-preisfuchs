@@ -26,6 +26,7 @@
 
   <script>
     const shops = { seidel: "Seidel", bochum: "Bochum", berlinski: "Berlinski", tamico: "Tamico" };
+    const apiShops = ["seidel", "bochum", "berlinski"];
     const shippingRates = {
       bochum: { fee: 695, freeFrom: 20000 },
       berlinski: { fee: 599, freeFrom: 15000 },
@@ -64,6 +65,16 @@
       anchor.target = "_blank";
       anchor.rel = "noopener noreferrer";
       parent.append(" ");
+    }
+
+    function tamicoSearch(article) {
+      return {
+        article,
+        links: { search: "https://tamico.de/#bms_q=" + encodeURIComponent(article) + "|filter", product: null },
+        priceCents: null,
+        availability: null,
+        status: "manual_only",
+      };
     }
 
     function articleStatus(row) {
@@ -212,7 +223,6 @@
       }
 
       const articles = [...new Set(input.map(value => value.toUpperCase()))];
-      const shopIds = Object.keys(shops);
       views.length = 0;
       results.replaceChildren();
       recommendation.textContent = "";
@@ -221,10 +231,10 @@
       articleField.disabled = true;
 
       try {
-        const responses = await Promise.allSettled(shopIds.map(shop => getShop(shop, articles)));
+        const responses = await Promise.allSettled(apiShops.map(shop => getShop(shop, articles)));
 
         responses.forEach((response, i) => {
-          const shop = shopIds[i];
+          const shop = apiShops[i];
           if (response.status === "fulfilled") {
             showShop(shop, response.value);
           } else {
@@ -238,6 +248,7 @@
           }
         });
 
+        showShop("tamico", articles.map(tamicoSearch));
         updateTotals();
         status.textContent = "Vergleich abgeschlossen.";
       } finally {

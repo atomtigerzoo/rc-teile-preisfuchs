@@ -1,8 +1,11 @@
 const shops = {
-  seidel: ["Seidel", "https://www.modellbau-seidel.de/index.php?incl=9&sfirma=alle&mth3=sinfo", "sbest"],
-  bochum: ["Bochum", "https://www.modellbau-bochum.de/search/", "qs"],
-  berlinski: ["Berlinski", "https://www.modellbau-berlinski.de/katalog/search", "do"],
-  tamico: ["Tamico", "https://tamico.de/", null],
+  seidel: {
+    name: "Seidel",
+    search: "https://www.modellbau-seidel.de/index.php?incl=9&sfirma=alle&mth3=sinfo",
+    param: "sbest",
+  },
+  bochum: { name: "Bochum", search: "https://www.modellbau-bochum.de/search/", param: "qs" },
+  berlinski: { name: "Berlinski", search: "https://www.modellbau-berlinski.de/katalog/search", param: "do" },
 };
 
 const amount = /(\d+(?:[.,]\d{3})*[.,]\d{2})\s*€/.source;
@@ -152,10 +155,9 @@ async function readOffer(response, shop) {
 }
 
 async function checkArticle(shop, article) {
-  const [, base, param] = shops[shop];
+  const { search: base, param } = shops[shop];
   const search = new URL(base);
-  if (param) search.searchParams.set(param, article);
-  else search.hash = "bms_q=" + encodeURIComponent(article) + "|filter";
+  search.searchParams.set(param, article);
 
   const row = {
     article,
@@ -163,7 +165,6 @@ async function checkArticle(shop, article) {
     priceCents: null,
     availability: null,
   };
-  if (!param) return { ...row, status: "manual_only" };
 
   try {
     const response = await get(search);
@@ -209,7 +210,7 @@ export default {
     const shop = url.searchParams.get("shop");
     const articles = (url.searchParams.get("articles") ?? "").trim().split(/[\s,;]+/).filter(Boolean);
     if (!Object.hasOwn(shops, shop)) {
-      return json({ error: "shop muss seidel, bochum, berlinski oder tamico sein." }, 400);
+      return json({ error: "shop muss seidel, bochum oder berlinski sein." }, 400);
     }
     if (articles.length < 1 || articles.length > 10 ||
         articles.some(article => !/^[a-z0-9][a-z0-9._/-]{0,39}$/i.test(article))) {
@@ -222,6 +223,6 @@ export default {
     for (let i = 0; i < unique.length; i += parallelism) {
       results.push(...await Promise.all(unique.slice(i, i + parallelism).map(article => checkArticle(shop, article))));
     }
-    return json({ shop: shops[shop][0], currency: "EUR", results });
+    return json({ results });
   },
 };
