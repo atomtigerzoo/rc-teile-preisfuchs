@@ -25,19 +25,36 @@
   </main>
 
   <script>
+    // ---------------------------------------------------------------------
+    // Konfiguration
+    // ---------------------------------------------------------------------
+
     const shops = { seidel: "Seidel", bochum: "Bochum", berlinski: "Berlinski", tamico: "Tamico" };
+
+    // Shops, die der Worker abfragt. Tamico wird nicht gescraped:
+    // Die Seite baut nur den Suchlink, der Rest bleibt manuell.
     const apiShops = ["seidel", "bochum", "berlinski"];
+
+    // Versandkosten in Cent. freeFrom = versandfrei ab diesem Warenwert,
+    // maxTotal = Obergrenze, ab der die Zahlungart abgelehnt wird.
     const shippingRates = {
       bochum: { fee: 695, freeFrom: 20000 },
       berlinski: { fee: 599, freeFrom: 15000 },
       tamico: { fee: 499, freeFrom: 15000 },
     };
+
+    // Seidel unterscheidet Versandart und Zahlungsart; PayPal ist auf
+    // einen Gesamtbetrag von 100 € begrenzt, versandfrei ab 199 € Warenwert.
     const seidelRates = {
       bankStandard: { label: "Standard mit Banküberweisung", fee: 399, freeFrom: 19900 },
       paypalStandard: { label: "Standard mit PayPal", fee: 599, maxTotal: 100000 },
       bankPackage: { label: "Paket mit Banküberweisung", fee: 799 },
       paypalPackage: { label: "Paket mit PayPal", fee: 799, maxTotal: 100000 },
     };
+
+    // ---------------------------------------------------------------------
+    // DOM und Formatierung
+    // ---------------------------------------------------------------------
 
     const form = document.querySelector("#comparison");
     const seidelShipping = document.querySelector("#seidel-shipping");
@@ -46,9 +63,16 @@
     const status = document.querySelector("#status");
     const recommendation = document.querySelector("#recommendation");
     const results = document.querySelector("#results");
+
     const euro = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
-    const views = [];
     const money = cents => euro.format(cents / 100);
+
+    // Pro Shop ein Eintrag: Zeilen, Abdeckungs- und Summenabsatz.
+    const views = [];
+
+    // ---------------------------------------------------------------------
+    // Kleine Helfer
+    // ---------------------------------------------------------------------
 
     function append(parent, tag, value = "") {
       const element = document.createElement(tag);
@@ -57,6 +81,7 @@
       return element;
     }
 
+    // Nur https-Links rendern, in neuem Tab ohne Referrer.
     function link(parent, href, label) {
       if (typeof href !== "string" || !URL.canParse(href)) return;
       if (new URL(href).protocol !== "https:") return;
@@ -67,6 +92,7 @@
       parent.append(" ");
     }
 
+    // Tamico-Zeile ohne API-Abfrage: nur der Suchlink, Status bleibt manuell.
     function tamicoSearch(article) {
       return {
         article,
@@ -77,8 +103,13 @@
       };
     }
 
+    // ---------------------------------------------------------------------
+    // Zeilenbeschriftung
+    // ---------------------------------------------------------------------
+
     function articleStatus(row) {
       if (row.status === "found") {
+        // Lieferstatus aus schema.org-Vokabular des Shops.
         return ({
           InStock: "Auf Lager", LimitedAvailability: "Begrenzt verfügbar",
           OutOfStock: "Nicht auf Lager", SoldOut: "Ausverkauft",
@@ -87,6 +118,7 @@
         })[row.availability] ?? "Lieferstatus prüfen";
       }
 
+      // Such- und Fehlerstatus aus der API.
       return ({
         manual_only: "Manuell prüfen", no_exact_match: "Kein eindeutiger Treffer",
         ambiguous: "Mehrere Treffer", search_http_error: "Suche fehlgeschlagen",
@@ -95,68 +127,11 @@
       })[row.status] ?? "Status unbekannt";
     }
 
-    for (const [key, rate] of Object.entries(seidelRates)) {
-      append(seidelShipping, "option", rate.label).value = key;
-    }
-    seidelShipping.addEventListener("change", updateTotals);
+    // ---------------------------------------------------------------------
+    // Ergebnisdarstellung
+    // ---------------------------------------------------------------------
 
-    function updateTotals() {
-      const comparable = [];
-
-      for (const { shop, name, rows, coverage, summary } of views) {
-        const foundCount = rows.filter(row => row.status === "found" || row.links?.product).length;
-        const priced = rows.filter(row => row.status === "found" &&
-          Number.isSafeInteger(row.priceCents) && row.priceCents >= 0 &&
-          [null, "InStock", "LimitedAvailability"].includes(row.availability)
-        );
-        const confirmed = new Set(priced.filter(row => row.availability === "InStock")
-          .map(row => row.article));
-        const open = rows.filter(row => !confirmed.has(row.article)).map(row => row.article);
-        const complete = open.length === 0;
-        coverage.textContent = complete
-          ? "Vollständig. Alle " + rows.length + " Artikel mit Preis und bestätigtem Bestand."
-          : "Unvollständig. " + foundCount + " von " + rows.length +
-            " Artikeln eindeutig gefunden, " + confirmed.size +
-            " mit Preis und bestätigtem Bestand. Offen: " + open.join(", ") + ".";
-
-        const rate = shop === "seidel" ? (seidelRates[seidelShipping.value] ?? seidelRates.bankStandard) : shippingRates[shop];
-        if (!priced.length) {
-          const threshold = rate.freeFrom === undefined
-            ? "" : " Versandfrei ab " + money(rate.freeFrom) + " Warenwert.";
-          summary.textContent = "Warenwert und Endsumme offen. Versandtarif: " +
-            money(rate.fee) + "." + threshold;
-          continue;
-        }
-
-        const subtotal = priced.reduce((sum, row) => sum + row.priceCents, 0);
-        const shipping = subtotal >= (rate.freeFrom ?? Infinity) ? 0 : rate.fee;
-        const total = subtotal + shipping;
-        const amountLabel = complete ? "Warenwert" : "Teilsumme ohne Versand";
-
-        if (total > (rate.maxTotal ?? Infinity)) {
-          summary.textContent = amountLabel + ": " + money(subtotal) +
-            ". PayPal ist auf " + money(rate.maxTotal) +
-            " begrenzt. Wähle Banküberweisung.";
-          continue;
-        }
-
-        summary.textContent = amountLabel + ": " + money(subtotal) +
-          ". Versand: " + money(shipping) + ". " +
-          (complete ? "Gesamt mit Versand" : "Teilsumme mit vorläufigem Versand") +
-          ": " + money(total) + ".";
-
-        if (complete) comparable.push({ name, total });
-      }
-
-      comparable.sort((a, b) => a.total - b.total);
-      const best = comparable[0];
-      recommendation.textContent = best
-        ? "Günstigster vollständiger Warenkorb: " +
-          comparable.filter(shop => shop.total === best.total).map(shop => shop.name).join(", ") +
-          " (" + money(best.total) + " inkl. Versand)."
-        : "Ein vollständiger Warenkorb konnte nicht bestätigt werden.";
-    }
-
+    // Shop-Abschnitt mit Abdeckung, Ergebnistabelle und Summenzeile aufbauen.
     function showShop(shop, rows) {
       const name = shops[shop];
       const section = append(results, "section");
@@ -189,11 +164,82 @@
       views.push({ shop, name, rows, coverage, summary });
     }
 
+    // Summen und Empfehlung neu berechnen, wenn Ergebnisse oder der
+    // Seidel-Versandtarif sich ändern.
+    function updateTotals() {
+      const comparable = [];
+
+      for (const view of views) {
+        const rate = view.shop === "seidel"
+          ? (seidelRates[seidelShipping.value] ?? seidelRates.bankStandard)
+          : shippingRates[view.shop];
+
+        // Preise zählen, solange der Bestand nicht negativ bestätigt ist;
+        // für die Vollständigkeit zählt nur bestätigter Bestand (InStock).
+        const priced = view.rows.filter(row => row.status === "found" &&
+          Number.isSafeInteger(row.priceCents) && row.priceCents >= 0 &&
+          [null, "InStock", "LimitedAvailability"].includes(row.availability));
+        const confirmed = new Set(priced.filter(row => row.availability === "InStock")
+          .map(row => row.article));
+        const open = view.rows.filter(row => !confirmed.has(row.article)).map(row => row.article);
+        const complete = open.length === 0;
+        const foundCount = view.rows.filter(row => row.status === "found" || row.links?.product).length;
+
+        view.coverage.textContent = complete
+          ? "Vollständig. Alle " + view.rows.length + " Artikel mit Preis und bestätigtem Bestand."
+          : "Unvollständig. " + foundCount + " von " + view.rows.length +
+            " Artikeln eindeutig gefunden, " + confirmed.size +
+            " mit Preis und bestätigtem Bestand. Offen: " + open.join(", ") + ".";
+
+        if (!priced.length) {
+          const threshold = rate.freeFrom === undefined
+            ? "" : " Versandfrei ab " + money(rate.freeFrom) + " Warenwert.";
+          view.summary.textContent = "Warenwert und Endsumme offen. Versandtarif: " +
+            money(rate.fee) + "." + threshold;
+          continue;
+        }
+
+        const subtotal = priced.reduce((sum, row) => sum + row.priceCents, 0);
+        const shipping = subtotal >= (rate.freeFrom ?? Infinity) ? 0 : rate.fee;
+        const total = subtotal + shipping;
+        const amountLabel = complete ? "Warenwert" : "Teilsumme ohne Versand";
+
+        if (total > (rate.maxTotal ?? Infinity)) {
+          view.summary.textContent = amountLabel + ": " + money(subtotal) +
+            ". PayPal ist auf " + money(rate.maxTotal) +
+            " begrenzt. Wähle Banküberweisung.";
+          continue;
+        }
+
+        view.summary.textContent = amountLabel + ": " + money(subtotal) +
+          ". Versand: " + money(shipping) + ". " +
+          (complete ? "Gesamt mit Versand" : "Teilsumme mit vorläufigem Versand") +
+          ": " + money(total) + ".";
+
+        // Nur vollständige Warenkörbe gehen in die Empfehlung ein.
+        if (complete) comparable.push({ name: view.name, total });
+      }
+
+      comparable.sort((a, b) => a.total - b.total);
+      const best = comparable[0];
+      recommendation.textContent = best
+        ? "Günstigster vollständiger Warenkorb: " +
+          comparable.filter(entry => entry.total === best.total).map(entry => entry.name).join(", ") +
+          " (" + money(best.total) + " inkl. Versand)."
+        : "Ein vollständiger Warenkorb konnte nicht bestätigt werden.";
+    }
+
+    // ---------------------------------------------------------------------
+    // API-Abruf
+    // ---------------------------------------------------------------------
+
+    // Ergebnisse eines Worker-Shops abrufen und auf Vollständigkeit prüfen.
     async function getShop(shop, articles) {
       const url = new URL("/api", window.location.origin);
       url.searchParams.set("shop", shop);
       url.searchParams.set("articles", articles.join(","));
 
+      // Seidel fragt sequenziell ab und braucht deshalb mehr Zeit.
       const timeout = shop === "seidel" ? 170000 : 75000;
       const response = await fetch(url, { signal: AbortSignal.timeout(timeout) });
       const data = await response.json().catch(() => {
@@ -212,9 +258,19 @@
       return articles.map(article => rowsByArticle.get(article));
     }
 
+    // ---------------------------------------------------------------------
+    // Formular
+    // ---------------------------------------------------------------------
+
+    for (const [key, rate] of Object.entries(seidelRates)) {
+      append(seidelShipping, "option", rate.label).value = key;
+    }
+    seidelShipping.addEventListener("change", updateTotals);
+
     form.addEventListener("submit", async event => {
       event.preventDefault();
 
+      // Eingabe prüfen: 1 bis 10 gültige Artikelnummern, Duplikate entfernen.
       const input = articleField.value.trim().split(/[\s,;]+/).filter(Boolean);
       if (input.length < 1 || input.length > 10 ||
           input.some(value => !/^[a-z0-9][a-z0-9._/-]{0,39}$/i.test(value))) {
@@ -231,6 +287,8 @@
       articleField.disabled = true;
 
       try {
+        // Alle Worker-Shops parallel abfragen; Ausfälle erscheinen als
+        // eigener Abschnitt, stoppen aber den Gesamtvergleich nicht.
         const responses = await Promise.allSettled(apiShops.map(shop => getShop(shop, articles)));
 
         responses.forEach((response, i) => {
@@ -248,6 +306,7 @@
           }
         });
 
+        // Tamico ohne API: nur Suchlinks zu den Artikeln.
         showShop("tamico", articles.map(tamicoSearch));
         updateTotals();
         status.textContent = "Vergleich abgeschlossen.";
